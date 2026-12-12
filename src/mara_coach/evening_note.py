@@ -2,25 +2,31 @@
 message with tomorrow's session, its morning forecast, one sourced tip and one encouragement line.
 
 - Session and forecast lines are built in code (the forecast by the bot, fetched at send time).
+- When not to send (`quiet_reason`, plus the bot's own checks on the DM): a yellow or red body
+  entry in the last `BODY_DAYS` days with no later green, or a lowered plan week. The coach
+  handles those; a cheerful note would talk over it.
 - The tip comes from `knowledge/tips.md`, only while that section is approved and cites only
   approved sources. Each tip is tagged with the session kinds it fits; a tip isn't repeated
   within `TIP_REPEAT_DAYS` (what was sent is kept in `slack_state`).
-- Encouragement: one Claude call per plan week (`NOTES_MODEL`, low effort, no thinking) writes
-  one line per run day from the session kinds and miles, the week's phase and a few facts
-  computed here. Nothing about her health, body log or food goes in. Every line is checked in
-  code (`line_problems`); a line that fails, or a failed call, falls back to a fixed line. The
-  week's lines are stored in `slack_state`, so a restart never calls the API again. With no API
-  key the note still goes out, with fixed lines.
+- Encouragement: one Claude call per version of the plan week (`NOTES_MODEL`, low effort, no
+  thinking; at most `MAX_CALLS_PER_WEEK` per Monday-Sunday week) writes one line per run day
+  from the weekday, kind and miles, the week's phase and her longest run in 30 days. Nothing
+  about her health, body log or food goes in. Every line is checked in code (`line_problems`);
+  a line that fails, or any failure at all, falls back to a fixed line. The week's lines are
+  stored in `slack_state` before anything else, so a restart never calls the API again. With
+  no API key the note still goes out, with fixed lines.
 - Usage goes in `api_usage` under `NOTES_CHANNEL` (tokens and cost only, never text).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -31,7 +37,7 @@ from mara_trainer.dates import date_in_timezone, parse_instant
 
 from . import knowledge, sources, tools
 from . import usage as usage_log
-from .agent import MessagesAPI, _add_usage, _default_messages_api, _text
+from .agent import MessagesAPI, add_usage, default_messages_api, text_of
 
 log = logging.getLogger(__name__)
 
@@ -39,11 +45,12 @@ PRE_RUN_HOUR = 19  # athlete-local, the evening before a run day (Sydney's choic
 PRE_RUN_LAST_HOUR = 22  # don't send a late note after this
 NOTE_KIND = "evening_note"  # notifications row, dated the run day
 NOTE_KINDS = ("easy", "workout", "long")  # race eve gets no note: the race is its own moment
-RED_DAYS = 3  # a red body entry this recent means no note (the coach handles red)
+BODY_DAYS = 7  # a yellow/red entry this recent with no later green means no note
 TIP_SECTION = "tips"
 TIP_REPEAT_DAYS = 21
 TIPS_KEY = "evening_tips"  # slack_state: [{date, tip}] sent recently
-LINES_KEY = "evening_lines"  # slack_state: {week, days: {date: {kind, miles, line}}}
+LINES_KEY = "evening_lines"  # slack_state: {week, version, calls, days: {date: {kind, ...}}}
+MAX_CALLS_PER_WEEK = 2  # a re-saved week gets fresh lines once; never more than this
 NOTES_MODEL = "claude-haiku-5-5"
 NOTES_MODEL_ENV = "COACH_NOTES_MODEL"
 NOTES_CHANNEL = "slack_notes"
@@ -59,7 +66,8 @@ Rules for every line:
 - Warm, specific, real coach voice; vary the lines across the week.
 - At most 25 words, one sentence or two short ones.
 - No advice and no instructions (nothing she should do, eat, drink or wear).
-- No numbers except ones given in the input. No pace, no times, no race predictions.
+- No numbers except ones given in the input, written as digits. No pace, no times, no race
+  predictions.
 - Nothing about health, pain, injury, illness, weight, body, food or sleep.
 - No emojis, or at most one.
 Reply with JSON only: {"lines": {"<day name>": "<line>", ...}} with one entry per day given."""
@@ -86,17 +94,26 @@ FALLBACK_LINES: dict[str, tuple[str, ...]] = {
     ),
 }
 
+_NUMBER_WORDS = (
+    r"zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|"
+    r"eighty|ninety|hundred|thousand|half|quarter|double|twice"
+)
 BANNED = re.compile(
     r"\b(pain\w*|injur\w*|clear\w*|diagnos\w*|calori\w*|weight\w*|pace[sd]?|doctor\w*|"
     r"physio\w*|medical|sick\w*|ill|illness|hurt\w*|sore\w*|ache\w*|niggle\w*|swell\w*|"
-    r"food|eat\w*|diet\w*|fuel\w*|carb\w*|drink\w*|hydrat\w*|sleep\w*|body|"
-    r"should|must|make sure|remember to|don't forget|try to|recover\w*|rest\w*)\b",
+    r"food|eat\w*|diet\w*|fuel\w*|carb\w*|drink\w*|hydrat\w*|water|gels?|gu|chews?|"
+    r"sleep\w*|body|legs?|tired\w*|recover\w*|rest\w*|fast\w*|slow\w*|speed\w*|sub|sub-\S*|"
+    r"should\w*|must|make sure|remember to|don't forget|try to|need to|have to|take it easy|"
+    rf"{_NUMBER_WORDS}|https?|www)\b",
     re.IGNORECASE,
 )
 PR = re.compile(r"\b(PRs?|PBs?|personal (?:best|record)s?)\b")
+WEB = re.compile(r"\w\.(com|org|net|io|co|ai|app)\b", re.IGNORECASE)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF☀-➿]|:[a-z0-9_+-]+:")
 UNSAFE_CHARS = set("<>@&`*_~\n")
+_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
 
 
 @dataclass(frozen=True)
@@ -113,7 +130,7 @@ _CITE = re.compile(r"\[@([a-z0-9-]+)\]")
 def parse_tips(section: knowledge.Section) -> list[Tip]:
     """Tips from the section's Bottom line: `- (kind, kind) Text. [@slug]`. Others are skipped."""
     tips = []
-    for item in knowledge._bullets(section.parts().get(knowledge.HEADINGS[0], "")):
+    for item in knowledge.bullets(section.parts().get(knowledge.HEADINGS[0], "")):
         match = _TIP.match(item.strip())
         if not match:
             continue
@@ -153,13 +170,20 @@ def remember_tip(conn: sqlite3.Connection, tip: Tip, day: str) -> None:
     _save(conn, TIPS_KEY, [*rows, {"date": day, "tip": tip.text}])
 
 
+def _plain(text: str) -> str:
+    """Registry text made inert in Slack mrkdwn: Slack has no backslash escapes, so the
+    formatting characters go and the three entities are escaped."""
+    text = text.replace("*", "").replace("_", " ").replace("~", "").replace("`", "'")
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def tip_line(conn: sqlite3.Connection, tip: Tip) -> str:
     """The tip with a short credit: author and title from the registry, else the slug."""
     found = {s.slug: s for s in sources.list_sources(conn)}
     credits = []
     for slug in tip.slugs:
         source = found.get(slug)
-        credits.append(f"{source.author}, {source.title}" if source else slug)
+        credits.append(_plain(f"{source.author}, {source.title}" if source else slug))
     return f"*Tip:* {tip.text} _({'; '.join(credits)})_"
 
 
@@ -172,49 +196,82 @@ def session_line(session: dict[str, Any]) -> str:
     return f"{head}. {details}" if details else head
 
 
-def red_recently(conn: sqlite3.Connection, today: str) -> bool:
-    since = (date.fromisoformat(today) - timedelta(days=RED_DAYS)).isoformat()
-    return any(e["status"] == "red" for e in body.open_items(conn, since, today))
+def open_body_entry(conn: sqlite3.Connection, today: str) -> bool:
+    """True if a yellow or red entry from the last BODY_DAYS days has no green logged after it.
+    Her own statuses, compared as given: nothing is rated here."""
+    since = (date.fromisoformat(today) - timedelta(days=BODY_DAYS)).isoformat()
+    entries = body.list_entries(conn, last=body.MAX_LAST, since=since)["entries"]
+    entries.sort(key=lambda e: (e["date"], e["id"]))
+    flagged = False
+    for entry in entries:
+        flagged = entry["status"] != "green"  # a later green closes what came before
+    return flagged
+
+
+def week_lowered(conn: sqlite3.Connection, day: str) -> bool:
+    """True if the plan week containing `day` was lowered (cut) and not given back."""
+    plan = db.load_accepted_plan(conn)
+    week = reports.plan_week(plan, day)
+    if week is None:
+        return False
+    try:
+        before = reports.lowered_from(
+            db.load_archived_plans(conn), plan, week["start_date"], db.load_race_setup(conn)
+        )
+    except (reports.ReportError, ValueError):  # no race set: no week can be shown to fit
+        return False
+    return before is not None
+
+
+def quiet_reason(conn: sqlite3.Connection, today: str, tomorrow: str) -> str | None:
+    """Why no note should go out (from the DB), or None."""
+    if open_body_entry(conn, today):
+        return "open yellow/red body entry"
+    if any(week_lowered(conn, d) for d in sorted({today, tomorrow})):
+        return "lowered week"
+    return None
 
 
 # --- encouragement -------------------------------------------------------------------------
 
 
 def week_facts(conn: sqlite3.Connection, monday: str, timezone: str) -> dict[str, Any]:
-    """Plain facts from her runs before the week starting `monday` (counts and miles only)."""
+    """Her longest run in the 30 days before `monday`, in miles (if any). Nothing else."""
     start = date.fromisoformat(monday)
-    last_monday = (start - timedelta(days=7)).isoformat()
     month_ago = (start - timedelta(days=30)).isoformat()
-    runs = [
-        (date_in_timezone(parse_instant(a.started_at), timezone), a.distance_meters)
+    recent = [
+        a.distance_meters
         for a in db.load_activities(conn)
+        if month_ago <= date_in_timezone(parse_instant(a.started_at), timezone) < monday
     ]
-    last_week = [m for d, m in runs if last_monday <= d < monday]
-    recent = [m for d, m in runs if month_ago <= d < monday]
-    previous = reports.plan_week(db.load_accepted_plan(conn), last_monday)
-    planned = [s for s in (previous or {}).get("sessions", []) if s["kind"] in NOTE_KINDS]
-    facts: dict[str, Any] = {"runs_logged_last_week": len(last_week)}
-    if previous:
-        facts["runs_planned_last_week"] = len(planned)
-    if recent:
-        facts["longest_run_last_30_days_mi"] = round(max(recent) / tools.MI_METERS, 1)
-    return facts
+    if not recent:
+        return {}
+    return {"longest_run_last_30_days_mi": round(max(recent) / tools.MI_METERS, 1)}
+
+
+def _normal(line: str) -> str:
+    return unicodedata.normalize("NFKC", line).translate(_QUOTES)
 
 
 def line_problems(line: Any, allowed_numbers: set[str]) -> list[str]:
     """Why a model-written line can't be sent (empty = fine)."""
     if not isinstance(line, str) or not line.strip():
         return ["empty"]
+    text = _normal(line)
     problems = []
-    if len(line.split()) > MAX_WORDS or len(line) > MAX_CHARS:
+    if len(text.split()) > MAX_WORDS or len(text) > MAX_CHARS:
         problems.append("too long")
-    if BANNED.search(line) or PR.search(line):
+    if any(c.isalpha() and not c.isascii() for c in text):
+        problems.append("non-ASCII letter")
+    if BANNED.search(text) or PR.search(text):
         problems.append("banned word")
-    if any(n not in allowed_numbers for n in NUMBER.findall(line)):
+    if WEB.search(text):
+        problems.append("web address")
+    if any(n not in allowed_numbers for n in NUMBER.findall(text)):
         problems.append("number not in the inputs")
-    if len(EMOJI.findall(line)) > 1:
+    if len(EMOJI.findall(text)) > 1:
         problems.append("more than one emoji")
-    if UNSAFE_CHARS & set(line):
+    if UNSAFE_CHARS & set(text):
         problems.append("formatting or mention characters")
     return problems
 
@@ -224,55 +281,47 @@ def fallback_line(kind: str, day: str) -> str:
     return options[date.fromisoformat(day).toordinal() % len(options)]
 
 
-def write_lines(
-    conn: sqlite3.Connection,
-    api: Callable[[], MessagesAPI],
-    runs: list[dict[str, Any]],
-    phase: str | None,
-    facts: dict[str, Any],
-) -> dict[str, str]:
-    """One call for the week: {date: line} for the lines that pass the checks (maybe none)."""
-    days = [{"day": r["weekday"], "kind": r["kind"], "miles": r["miles"]} for r in runs]
-    inputs = {"phase": phase or "not set", "days": days, "facts": facts}
-    allowed = set(NUMBER.findall(json.dumps(inputs)))
-    allowed |= {n[:-2] for n in allowed if n.endswith(".0")}  # 5.0 may be written 5
+def week_version(runs: list[dict[str, Any]]) -> str:
+    """A short hash of the week's runs (date, kind, distance): a re-saved week gets new lines."""
+    key = json.dumps([[r["date"], r["kind"], r["distance_meters"]] for r in runs])
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _ask(
+    api: Callable[[], MessagesAPI], runs: list[dict[str, Any]], inputs: dict[str, Any]
+) -> tuple[Any, str]:
+    """The one API call. Returns the response and the model asked for."""
     model = os.environ.get(NOTES_MODEL_ENV, "").strip() or NOTES_MODEL
+    days = [r["weekday"] for r in runs]
     schema = {
         "type": "object",
         "properties": {
             "lines": {
                 "type": "object",
-                "properties": {d["day"]: {"type": "string"} for d in days},
-                "required": [d["day"] for d in days],
+                "properties": {d: {"type": "string"} for d in days},
+                "required": days,
                 "additionalProperties": False,
             }
         },
         "required": ["lines"],
         "additionalProperties": False,
     }
-    try:
-        response = api().create(
-            model=model,
-            max_tokens=1000,
-            system=NOTES_SYSTEM,
-            messages=[{"role": "user", "content": json.dumps(inputs)}],
-            thinking={"type": "disabled"},
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
-        )
-    except Exception as exc:  # no key, network, API error: fixed lines instead
-        log.warning("evening note lines: call failed (%s)", type(exc).__name__)
-        return {}
-    tokens: dict[str, int] = {}
-    _add_usage(tokens, getattr(response, "usage", None))
-    served = getattr(response, "model", None)
-    usage_log.record(conn, NOTES_CHANNEL, served if isinstance(served, str) else model, tokens, 1)
-    try:
-        written = json.loads(_text(list(response.content)))["lines"]
-        if not isinstance(written, dict):
-            raise TypeError("lines is not an object")
-    except (ValueError, KeyError, TypeError) as exc:
-        log.warning("evening note lines: bad JSON (%s)", type(exc).__name__)
-        return {}
+    response = api().create(
+        model=model,
+        max_tokens=1000,
+        system=NOTES_SYSTEM,
+        messages=[{"role": "user", "content": json.dumps(inputs)}],
+        thinking={"type": "disabled"},
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+    )
+    return response, model
+
+
+def _checked(response: Any, runs: list[dict[str, Any]], allowed: set[str]) -> dict[str, str]:
+    """{date: line} for the lines that pass the checks. Raises on a malformed response."""
+    written = json.loads(text_of(list(response.content)))["lines"]
+    if not isinstance(written, dict):
+        raise TypeError("lines is not an object")
     out = {}
     for run in runs:
         line = written.get(run["weekday"])
@@ -280,8 +329,57 @@ def write_lines(
         if problems:
             log.info("evening note line for %s dropped: %s", run["weekday"], ", ".join(problems))
         else:
-            out[run["date"]] = str(line).strip()
+            out[run["date"]] = _normal(str(line)).strip()
     return out
+
+
+def refresh_lines(
+    conn: sqlite3.Connection,
+    api: Callable[[], MessagesAPI],
+    week: dict[str, Any],
+    timezone: str,
+) -> dict[str, Any]:
+    """The week's stored lines, calling the API first if this version of the week has none yet
+    and the week's call cap isn't reached. The record is saved before usage is logged, and any
+    failure leaves fixed lines (an empty `days`) without another call."""
+    monday = str(week.get("start_date", ""))
+    runs = [s for s in week.get("sessions", []) if s["kind"] in NOTE_KINDS]
+    version = week_version(runs)
+    stored = _load(conn, LINES_KEY, {})
+    calls = int(stored.get("calls", 0)) if stored.get("week") == monday else 0
+    if stored.get("week") == monday and stored.get("version") == version:
+        return dict(stored)
+    if calls >= MAX_CALLS_PER_WEEK or not runs:  # unchanged days keep their lines (checked later)
+        return {"week": monday, "calls": calls, "days": stored.get("days", {}) if calls else {}}
+    record: dict[str, Any] = {"week": monday, "version": version, "calls": calls + 1, "days": {}}
+    _save(conn, LINES_KEY, record)  # claimed first: a crash below never leads to a second call
+    try:
+        inputs = {
+            "phase": week.get("phase") or "not set",
+            "days": [{"day": r["weekday"], "kind": r["kind"], "miles": r["miles"]} for r in runs],
+            "facts": week_facts(conn, monday, timezone),
+        }
+        allowed = set(NUMBER.findall(json.dumps(inputs)))
+        allowed |= {n[:-2] for n in allowed if n.endswith(".0")}  # 5.0 may be written 5
+        response, model = _ask(api, runs, inputs)
+        try:
+            lines = _checked(response, runs, allowed)
+            record["days"] = {
+                r["date"]: {"kind": r["kind"], "miles": r["miles"], "line": lines[r["date"]]}
+                for r in runs
+                if r["date"] in lines
+            }
+            _save(conn, LINES_KEY, record)
+        finally:
+            tokens: dict[str, int] = {}
+            add_usage(tokens, getattr(response, "usage", None))
+            served = getattr(response, "model", None)
+            usage_log.record(
+                conn, NOTES_CHANNEL, served if isinstance(served, str) else model, tokens, 1
+            )
+    except Exception as exc:  # no key, network, API, bad JSON, DB: fixed lines instead
+        log.warning("evening note lines: failed (%s)", type(exc).__name__)
+    return record
 
 
 def encouragement(
@@ -290,31 +388,20 @@ def encouragement(
     session: dict[str, Any],
     timezone: str,
 ) -> str:
-    """The line for `session` (a plan_week session): from the week's stored lines, written
-    once per week on the first note; a fixed line if it's missing or the session changed."""
-    plan = db.load_accepted_plan(conn)
-    week = reports.plan_week(plan, session["date"]) or {}
-    monday = str(week.get("start_date", ""))
-    stored = _load(conn, LINES_KEY, {})
-    if stored.get("week") != monday:
-        runs = [s for s in week.get("sessions", []) if s["kind"] in NOTE_KINDS]
-        facts = week_facts(conn, monday, timezone) if monday else {}
-        lines = write_lines(conn, api, runs, week.get("phase"), facts)
-        days = {
-            r["date"]: {"kind": r["kind"], "miles": r["miles"], "line": lines[r["date"]]}
-            for r in runs
-            if r["date"] in lines
-        }
-        stored = {"week": monday, "days": days}
-        _save(conn, LINES_KEY, stored)  # even when empty: one call a week, never more
-    entry = stored.get("days", {}).get(session["date"])
-    if entry and entry["kind"] == session["kind"] and entry["miles"] == session["miles"]:
-        return str(entry["line"])
+    """The line for `session` (a plan_week session), or a fixed line if there is none for it
+    or the session changed since the line was written. Never raises."""
+    try:
+        week = reports.plan_week(db.load_accepted_plan(conn), session["date"]) or {}
+        entry = refresh_lines(conn, api, week, timezone)["days"].get(session["date"])
+        if entry and entry["kind"] == session["kind"] and entry["miles"] == session["miles"]:
+            return str(entry["line"])
+    except Exception as exc:
+        log.warning("evening note line skipped (%s)", type(exc).__name__)
     return fallback_line(session["kind"], session["date"])
 
 
 def default_api() -> MessagesAPI:
-    return _default_messages_api()
+    return default_messages_api()
 
 
 # --- slack_state as JSON ---------------------------------------------------------------------

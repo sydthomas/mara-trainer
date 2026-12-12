@@ -22,7 +22,7 @@ shows the change holds quality.
 | Coaching Q&A (`coach ask`, Slack chat) | most calls | safety, citations, referrals | Stay on Opus 5.5 `medium` |
 | Long-run debrief (gather + `propose_fuel_entry`) | 1 a week | low: code validates, she confirms | First candidate: try `low` effort, then Sonnet 5.5 |
 | Sunday weekly check-in | 1 a week | medium | Not worth tuning at this volume |
-| Evening note encouragement (`evening_note.py`, `slack_notes`) | ~1 a week | low: one line per run day, no advice, checked in code with fixed fallback lines | Haiku 5.5, `low` effort, thinking off (`COACH_NOTES_MODEL` to change) |
+| Evening note encouragement (`evening_note.py`, `slack_notes`) | 1 a week (2 at most, if the week is re-saved) | low: one line per run day, no advice, checked in code with fixed fallback lines | Haiku 5.5, `low` effort, thinking off (`COACH_NOTES_MODEL` to change) |
 | Evals | on demand | must match production | Always the production model and effort |
 
 ## How to change a tier

@@ -110,7 +110,7 @@ class Section:
     def works_cited(self) -> list[str]:
         """Slugs that open a Works cited entry, in order."""
         text = self.parts().get("Works cited", "")
-        return [m.group(1) for b in _bullets(text) if (m := _CITE.match(b))]
+        return [m.group(1) for b in bullets(text) if (m := _CITE.match(b))]
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -134,7 +134,7 @@ class Section:
         return f"---\n{front}\n---\n{self.body.strip()}\n"
 
 
-def _bullets(text: str) -> list[str]:
+def bullets(text: str) -> list[str]:
     """Top-level `- ` list items, with their wrapped and nested lines joined in."""
     items: list[str] = []
     for line in text.splitlines():
@@ -214,14 +214,14 @@ def check(section: Section, known_slugs: set[str] | None = None) -> list[str]:
     if tuple(parts) != HEADINGS:
         problems.append("headings must be, in order: " + " / ".join(HEADINGS))
     for heading in CLAIM_HEADINGS:
-        items = _bullets(parts.get(heading, ""))
+        items = bullets(parts.get(heading, ""))
         if not items:
             problems.append(f"{heading}: needs at least one bullet")
         for item in items:
             if not _CITE.search(item):
                 problems.append(f"{heading}: uncited claim: {item[:80]!r}")
     listed = section.works_cited()
-    for bullet in _bullets(parts.get("Works cited", "")):
+    for bullet in bullets(parts.get("Works cited", "")):
         if not _CITE.match(bullet):
             problems.append(f"Works cited: entry must start with [@slug]: {bullet[:60]!r}")
     dupes = sorted({s for s in listed if listed.count(s) > 1})

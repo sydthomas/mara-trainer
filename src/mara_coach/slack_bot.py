@@ -75,8 +75,9 @@
   long run (not race eve), one message: tomorrow's session, its morning forecast (the same code
   as the Sunday block, fetched at send time), a tip from the approved `tips` knowledge section
   with its source, and one encouragement line (written once a week by a small model, checked in
-  code, fixed lines otherwise). Live only, once per run day, none after a red body entry in the
-  last `RED_DAYS` days.
+  code, fixed lines otherwise). Live only, once per run day; never on Sundays, while a yes/no
+  question or a debrief waits or her check-in reply window is open, after a yellow/red entry
+  with no later green, or in a lowered week.
 - Restart-proof replies: a reply in progress is recorded in `slack_state` (`INFLIGHT_KEY`) until
   it's answered. On start, `resume` finishes it and removes its stuck placeholder (at most
   `MAX_TRIES` attempts, so a reply that crashes the bot can't loop), or says it was lost if it's
@@ -1545,13 +1546,49 @@ class SlackCoach:
     def maybe_evening_note(self, client: SlackClient) -> bool:
         """The evening before a plan run day (easy, workout or long), from `PRE_RUN_HOUR`: the
         session, its morning forecast, a sourced tip and an encouragement line. Live only (no
-        queued fallback), once per run day, and not after a recent red body entry."""
+        queued fallback), once per run day. Never on Sundays, and never while her reply could
+        land on something else: a yes/no question waiting, an open debrief, or the window for
+        her Sunday check-in reply. None after an open yellow/red entry or in a lowered week."""
+        due = self._evening_due()
+        if due is None or self._open_weekly()[0] is not None:
+            return False
+        session, tomorrow, timezone = due
+        channel = client.conversations_open(users=self.allowed_user)["channel"]["id"]
+        convo = self._conversation(channel)
+        with convo.lock:
+            if convo.pending is not None or (convo.debrief or self._open_debrief()) is not None:
+                return False
+            conn = self.connect()
+            try:
+                parts = [evening_note.session_line(session)]
+                try:
+                    parts.append("\n".join(self._run_forecasts([session])))
+                except Exception as exc:  # the type only: a message could hold a URL
+                    log.warning("evening note forecast skipped (%s)", type(exc).__name__)
+                tip = evening_note.pick_tip(conn, session["kind"], tomorrow)
+                if tip is not None:
+                    parts.append(evening_note.tip_line(conn, tip))
+                parts.append(evening_note.encouragement(conn, self.notes_api, session, timezone))
+                if not reports.mark_notified(conn, evening_note.NOTE_KIND, tomorrow):
+                    return False  # claimed first: never two notes for one day
+                client.chat_postMessage(channel=channel, text="\n\n".join(p for p in parts if p))
+                if tip is not None:
+                    evening_note.remember_tip(conn, tip, tomorrow)
+            finally:
+                conn.close()
+        return True
+
+    def _evening_due(self) -> tuple[dict[str, Any], str, str] | None:
+        """Tomorrow's plan run (a plan_week session), its date and the timezone, if a note is
+        due now as far as the DB can tell; None otherwise."""
         conn = self.connect()
         try:
             timezone = db.athlete_timezone(conn)
             local = self.now().astimezone(ZoneInfo(timezone))
+            if local.weekday() == 6:
+                return None  # Sunday evening belongs to the weekly check-in
             if not evening_note.PRE_RUN_HOUR <= local.hour < evening_note.PRE_RUN_LAST_HOUR:
-                return False
+                return None
             today = local.date().isoformat()
             tomorrow = (local.date() + timedelta(days=1)).isoformat()
             week = reports.plan_week(db.load_accepted_plan(conn), tomorrow)
@@ -1559,28 +1596,14 @@ class SlackCoach:
                 (s for s in (week or {}).get("sessions", []) if s["date"] == tomorrow), None
             )
             if not session or session["kind"] not in evening_note.NOTE_KINDS:
-                return False
+                return None
             sent = conn.execute(
                 "SELECT 1 FROM notifications WHERE kind = ? AND date = ?",
                 (evening_note.NOTE_KIND, tomorrow),
             ).fetchone()
-            if sent or evening_note.red_recently(conn, today):
-                return False  # once per run day; after a red entry the coach handles it
-            parts = [evening_note.session_line(session)]
-            try:
-                parts.append("\n".join(self._run_forecasts([session])))
-            except Exception as exc:  # the type only: a message could hold a URL
-                log.warning("evening note forecast skipped (%s)", type(exc).__name__)
-            tip = evening_note.pick_tip(conn, session["kind"], tomorrow)
-            if tip is not None:
-                parts.append(evening_note.tip_line(conn, tip))
-            parts.append(evening_note.encouragement(conn, self.notes_api, session, timezone))
-            channel = client.conversations_open(users=self.allowed_user)["channel"]["id"]
-            client.chat_postMessage(channel=channel, text="\n\n".join(p for p in parts if p))
-            reports.mark_notified(conn, evening_note.NOTE_KIND, tomorrow)  # after the post
-            if tip is not None:
-                evening_note.remember_tip(conn, tip, tomorrow)
-            return True
+            if sent or evening_note.quiet_reason(conn, today, tomorrow):
+                return None
+            return session, tomorrow, timezone
         finally:
             conn.close()
 

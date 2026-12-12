@@ -24,6 +24,7 @@ Postgres and hosting are post-MVP and need Sydney's go-ahead (CLAUDE.md).
 | One runner's named places | `COACH_PLACES` in `.env` (`weather.py`): one shared list of `name:lat,lon` | Places per athlete in the DB, still rounded and never shown back |
 | One default run hour | `slack_bot.py` `DEFAULT_MORNING_HOUR` (7am): forecast lines assume a morning start because the plan has no start times | A usual start time per athlete (or per session) in the DB |
 | One NWS contact | `COACH_NWS_CONTACT` in `.env` (`weather.py`): the runner's own contact in the User-Agent to `api.weather.gov` | The service's own operator contact from server config; never a runner's |
+| One runner's evening-note state | `slack_state` keys `evening_tips` (tips sent recently) and `evening_lines` (the week's encouragement lines and call count), `evening_note.py`; 7pm `PRE_RUN_HOUR` | Key both by athlete; the hour becomes a per-athlete setting |
 | Local files | `exports/`, `plans/`, `data/eval-runs/` | Object storage keyed by athlete, or rows in the DB |
 | Approvals by name | `sources.approved_by`, knowledge approvals, "only Sydney approves" | A coach/admin role. Sources and knowledge stay shared; runners never approve them |
 | Cost by channel only | `api_usage` | Add `athlete_id` for cost per user and per-user limits |

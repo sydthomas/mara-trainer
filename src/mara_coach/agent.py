@@ -229,18 +229,18 @@ class CoachReply:
         }
 
 
-def _default_messages_api() -> MessagesAPI:
+def default_messages_api() -> MessagesAPI:
     import anthropic
 
     # The SDK's overloaded, fully typed create() is wider than this Protocol; it fits at runtime.
     return cast(MessagesAPI, anthropic.Anthropic().beta.messages)
 
 
-def _text(content: list[Any]) -> str:
+def text_of(content: list[Any]) -> str:
     return "\n".join(b.text for b in content if getattr(b, "type", None) == "text").strip()
 
 
-def _add_usage(total: dict[str, int], usage: Any) -> None:
+def add_usage(total: dict[str, int], usage: Any) -> None:
     for key in (
         "input_tokens",
         "output_tokens",
@@ -267,7 +267,7 @@ class Coach:
         self.conn = conn
         self.channel = channel
         self.system = system_prompt(runner)
-        self.api = messages_api or _default_messages_api()
+        self.api = messages_api or default_messages_api()
         self.model = model
         self.effort = effort
         self.today = today  # None = the runner's local date, worked out at each question
@@ -331,7 +331,7 @@ class Coach:
                 betas=[FALLBACK_BETA],
                 fallbacks="default",
             )
-            _add_usage(usage, getattr(response, "usage", None))
+            add_usage(usage, getattr(response, "usage", None))
             served = getattr(response, "model", None) or served
             content = list(response.content)
             messages.append({"role": "assistant", "content": content})
@@ -369,7 +369,7 @@ class Coach:
                 continue
             # end_turn, max_tokens, stop_sequence: return what we have
             self._log(served, usage, step)
-            return CoachReply(_text(content), stop, used, messages, usage)
+            return CoachReply(text_of(content), stop, used, messages, usage)
         self._log(served, usage, MAX_STEPS)
         raise CoachError(f"no answer after {MAX_STEPS} steps")
 
