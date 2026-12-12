@@ -179,6 +179,10 @@ def exit_when_stuck(
     return on_error
 
 
+PUSH_AFTER_WEEK = (
+    "Your new week isn't written yet. Reply to the check-in and say yes to the week, and I'll "
+    "put it on your watch then."
+)
 PUSH_LATER = 'Not on your watch yet. Say "push my week" when you want it there.'
 PUSHING = "Putting your runs on your watch..."
 PUSH = re.compile(
@@ -186,6 +190,42 @@ PUSH = re.compile(
     r"(\s+to\s+(coros|my\s+watch|the\s+watch))?\b[\s.!]*$",
     re.I,
 )
+# Plain asks to put plan runs on the watch, as an allow-list: the whole message must be an
+# optional "please" / "can you", then put/push/send/load, then one of a few objects (it, them,
+# my runs, this week, tomorrow's run, the long run...), then on/onto/to the watch or COROS,
+# then at most "please" / "for me" / "now". Reports ("I put it on my watch"), questions ("did
+# you put it on my watch?"), edits ("add a mile to my watch run") and take-backs never match,
+# so they reach the coach. Only used when nothing waits for her answer (see `handle`).
+_PUSH_OBJECT = (
+    r"(?:it|them|that|this|those|these|"
+    r"(?:my|the|this|tomorrow'?s|today'?s|saturday'?s|this\s+week'?s)\s+"
+    r"(?:week|runs?|workouts?|long\s+run|plan|sessions?)|"
+    r"(?:my\s+|the\s+)?(?:runs?|workouts?|week|long\s+run))"
+)
+WATCH_PUSH = re.compile(
+    r"^\s*(?:hey[\s,]+)?(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you)[\s,]+)?"
+    r"(?:put|push|send|load)\s+" + _PUSH_OBJECT + r"\s+(?:on|onto|to|into)\s+(?:my\s+|the\s+)?"
+    r"(?:coros\s+watch|watch|coros(?:\s+app)?)"
+    r"(?:[\s,]+(?:please|pls|for\s+me|now|thanks|thank\s+you))*[\s.!?]*$",
+    re.I,
+)
+WATCH_PUSH_MAX_CHARS = 120
+
+
+def push_request(text: str) -> bool:
+    """True when the whole message asks to put plan runs on her watch."""
+    text = text.replace("\u2019", "'")  # Slack on Apple devices sends a curly apostrophe
+    if PUSH.match(text):
+        return True
+    if len(text) > WATCH_PUSH_MAX_CHARS:
+        return False
+    if text.rstrip().endswith("?") and not re.match(
+        r"^\s*(?:hey[\s,]+)?(?:can|could|would|will)\s+you\b", text, re.I
+    ):
+        return False
+    return bool(WATCH_PUSH.match(text))
+
+
 SAVE_ONLY = re.compile(
     r"^\s*(just\s+)?save(\s+it)?\s+only\b[\s.!]*$|^\s*just\s+save(\s+it)?[\s.!]*$", re.I
 )
@@ -960,17 +1000,29 @@ class SlackCoach:
             if SYNC.match(text):
                 self._sync(channel, convo, client)
                 return
-            if PUSH.match(text):
-                self._push(channel, client, self._tomorrow())
-                return
+            if convo.debrief is None:
+                convo.debrief = self._open_debrief()
+            # While an entry or a week waits, or a debrief or the Sunday check-in reply is open,
+            # a message is an answer to that (a yes to a week saves and pushes it), so only the
+            # exact "push my week" jumps in, and in the Sunday window even that waits for the
+            # new week: pushing the old one would leave workouts that can't be removed.
+            exact = bool(PUSH.match(text))
+            if exact or (convo.pending is None and convo.debrief is None and push_request(text)):
+                if self._open_weekly()[0] is not None and not isinstance(
+                    convo.pending, WeekProposal
+                ):
+                    if exact:
+                        client.chat_postMessage(channel=channel, text=PUSH_AFTER_WEEK)
+                        return
+                else:
+                    self._push(channel, client, self._tomorrow())
+                    return
             asked_weather = weather_place(text)
             if asked_weather is not None:
                 self._weather(channel, client, asked_weather)
                 return
             if GREEN.match(text) and self._log_green(channel, client, event.get("ts")):
                 return
-            if convo.debrief is None:
-                convo.debrief = self._open_debrief()
             if isinstance(convo.pending, WeekProposal) and SAVE_ONLY.match(text):
                 self._save_week(channel, convo, convo.pending, client, push=False)
                 return
