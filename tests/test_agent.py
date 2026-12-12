@@ -164,7 +164,7 @@ def test_cli_ask_without_key(tmp_db: Path, monkeypatch: pytest.MonkeyPatch) -> N
 def test_cli_ask_with_fake(tmp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-real-key")
     fake = FakeAPI(_resp("end_turn", _text("Easy 3 today.")))
-    monkeypatch.setattr(agent, "_default_messages_api", lambda: fake)
+    monkeypatch.setattr(agent, "default_messages_api", lambda: fake)
     r = CliRunner().invoke(app, ["init-db", "--timezone", "America/Los_Angeles"])
     r = CliRunner().invoke(app, ["ask", "What today?"])
     assert r.exit_code == 0, r.output
