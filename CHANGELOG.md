@@ -5,6 +5,9 @@ versions follow [SemVer](https://semver.org/) (before 1.0: minor = features, pat
 
 ## [Unreleased]
 
+### Fixed
+- Slack: a short plain ask to put runs on the watch ("put run on my watch", "send this week to coros", "add the long run to my watch") now pushes the week in code. Before, only "push my week" did, and other wordings reached the coach, which said it couldn't write to COROS.
+
 ### Changed
 - Coach: asking to shorten or skip a run now gets a cut (lower week total) by default instead of moving the miles to other days; new eval case `plan-shorten-one-run-is-a-cut`.
 

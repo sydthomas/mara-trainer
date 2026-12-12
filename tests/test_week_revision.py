@@ -628,6 +628,53 @@ def test_push_my_week_sends_the_coming_week_without_the_coach() -> None:
     assert not slack_bot.PUSH.match("should I push the pace on my long run?")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "put run on my watch",
+        "put rind on watch",
+        "Put tomorrow's run on my watch please",
+        "can you put this week on my coros?",
+        "send my runs to my watch",
+        "add the long run to my watch",
+        "load my workouts onto the watch",
+        "push it to coros",
+    ],
+)
+def test_plain_watch_asks_push_without_the_coach(text: str) -> None:
+    shared, _, _, today = _proposal()
+    client, push, coach = SlackFake(), FakePush(), FakeCoach([])
+    _bot(coach, shared, today, push).handle(_dm(text), client)
+    assert push.days == [(date.fromisoformat(today) + timedelta(days=1)).isoformat()]
+    assert coach.calls == []
+
+
+def test_watch_words_answer_a_waiting_week_instead_of_pushing() -> None:
+    shared, proposal, start, today = _proposal()
+    client, push = SlackFake(), FakePush()
+    bot = _bot(WeekCoach(["Save this week?", "Okay."], proposal), shared, today, push)
+    bot.handle(_dm("all good"), client)
+    bot.handle(_dm("put it on my watch"), client)  # not a yes: the week is not saved or pushed
+    assert push.days == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "log runs on watch",
+        "sync my runs",
+        "why aren't my runs on my watch",
+        "don't put saturday on my watch",
+        "how do I put a run on my watch myself?",
+        "should I push the pace on my long run?",
+        "I ran 4 miles today and it felt easy, my foot was fine, and later can you "
+        "put tomorrow's run on my watch",
+    ],
+)
+def test_other_watch_messages_are_not_push_requests(text: str) -> None:
+    assert not slack_bot.push_request(text)
+
+
 def test_push_errors_become_a_reply() -> None:
     shared, _, _, today = _proposal()
     client = SlackFake()

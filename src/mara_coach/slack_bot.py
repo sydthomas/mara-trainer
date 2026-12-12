@@ -186,6 +186,28 @@ PUSH = re.compile(
     r"(\s+to\s+(coros|my\s+watch|the\s+watch))?\b[\s.!]*$",
     re.I,
 )
+# Plain asks to put plan runs on the watch ("put run on my watch", "can you send this week to
+# coros?"): a put/push/send/add/load verb, then on/to/onto the watch or COROS, in a short
+# message. Questions about what went wrong and take-backs ("why isn't...", "don't put...") go
+# to the coach, and so does anything longer. Pushing is safe to repeat: days that already
+# have a workout are skipped. Only used when nothing waits for a yes (see `handle`).
+WATCH_PUSH = re.compile(
+    r"^(?!.*\b(?:don'?t|do\s+not|never|stop|why|how|didn'?t|did\s+not|wasn'?t|weren'?t|isn'?t|"
+    r"aren'?t|won'?t|can'?t|cannot)\b)"
+    r".*\b(?:put|push|send|add|load)\b[^.?!]*?\b(?:on|onto|to|into)\s+(?:my\s+|the\s+)?"
+    r"(?:watch|coros)\b",
+    re.I | re.S,
+)
+WATCH_PUSH_MAX_WORDS = 12
+
+
+def push_request(text: str) -> bool:
+    """True when the whole message asks to put plan runs on her watch."""
+    if PUSH.match(text):
+        return True
+    return len(text.split()) <= WATCH_PUSH_MAX_WORDS and bool(WATCH_PUSH.search(text))
+
+
 SAVE_ONLY = re.compile(
     r"^\s*(just\s+)?save(\s+it)?\s+only\b[\s.!]*$|^\s*just\s+save(\s+it)?[\s.!]*$", re.I
 )
@@ -960,7 +982,9 @@ class SlackCoach:
             if SYNC.match(text):
                 self._sync(channel, convo, client)
                 return
-            if PUSH.match(text):
+            # While an entry or a week waits, a reply like "yes and put them on my watch" is an
+            # answer to it (a yes saves and pushes), so only the exact "push my week" jumps in.
+            if PUSH.match(text) or (convo.pending is None and push_request(text)):
                 self._push(channel, client, self._tomorrow())
                 return
             asked_weather = weather_place(text)
