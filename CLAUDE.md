@@ -187,8 +187,9 @@ be summarized. If no approved source covers a question, the coach says so.
   coach writes the coming week with `propose_week` (guardrails check it, never saves). One yes
   saves it in code (old plan archived) and puts its runs on her COROS calendar; "save only"
   skips the watch; "push my week" sends the coming week anytime, and so does a short plain ask
-  like "put run on my watch" or "send this week to coros" (`push_request`; questions such as
-  "why isn't…" and take-backs go to the coach). The live check-in ends with one
+  like "put run on my watch" or "send this week to coros" (`push_request`, an allow-list; reports,
+  questions, edits and take-backs go to the coach, and so does anything while an entry, a week,
+  a debrief or the Sunday reply waits). The live check-in ends with one
   code-built line when `hr_pace` has enough weeks of data (HR at her usual pace, last 4 weeks vs
   the 4 before, plus a fixed caveat; read from `exports/coros/` while the coach writes, dropped
   if not ready; no line otherwise, and none in the queued fallback), then one forecast line per

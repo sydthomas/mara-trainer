@@ -186,26 +186,40 @@ PUSH = re.compile(
     r"(\s+to\s+(coros|my\s+watch|the\s+watch))?\b[\s.!]*$",
     re.I,
 )
-# Plain asks to put plan runs on the watch ("put run on my watch", "can you send this week to
-# coros?"): a put/push/send/add/load verb, then on/to/onto the watch or COROS, in a short
-# message. Questions about what went wrong and take-backs ("why isn't...", "don't put...") go
-# to the coach, and so does anything longer. Pushing is safe to repeat: days that already
-# have a workout are skipped. Only used when nothing waits for a yes (see `handle`).
-WATCH_PUSH = re.compile(
-    r"^(?!.*\b(?:don'?t|do\s+not|never|stop|why|how|didn'?t|did\s+not|wasn'?t|weren'?t|isn'?t|"
-    r"aren'?t|won'?t|can'?t|cannot)\b)"
-    r".*\b(?:put|push|send|add|load)\b[^.?!]*?\b(?:on|onto|to|into)\s+(?:my\s+|the\s+)?"
-    r"(?:watch|coros)\b",
-    re.I | re.S,
+# Plain asks to put plan runs on the watch, as an allow-list: the whole message must be an
+# optional "please" / "can you", then put/push/send/load, then one of a few objects (it, them,
+# my runs, this week, tomorrow's run, the long run...), then on/onto/to the watch or COROS,
+# then at most "please" / "for me" / "now". Reports ("I put it on my watch"), questions ("did
+# you put it on my watch?"), edits ("add a mile to my watch run") and take-backs never match,
+# so they reach the coach. Only used when nothing waits for her answer (see `handle`).
+_PUSH_OBJECT = (
+    r"(?:it|them|that|this|those|these|"
+    r"(?:my|the|this|next|tomorrow'?s|today'?s|saturday'?s|this\s+week'?s|next\s+week'?s)\s+"
+    r"(?:week|runs?|workouts?|long\s+run|plan|sessions?)|"
+    r"(?:my\s+|the\s+)?(?:runs?|workouts?|week|long\s+run))"
 )
-WATCH_PUSH_MAX_WORDS = 12
+WATCH_PUSH = re.compile(
+    r"^\s*(?:hey[\s,]+)?(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you)[\s,]+)?"
+    r"(?:put|push|send|load)\s+" + _PUSH_OBJECT + r"\s+(?:on|onto|to|into)\s+(?:my\s+|the\s+)?"
+    r"(?:coros\s+watch|watch|coros(?:\s+app)?)"
+    r"(?:[\s,]+(?:please|pls|for\s+me|now|thanks|thank\s+you))*[\s.!?]*$",
+    re.I,
+)
+WATCH_PUSH_MAX_CHARS = 120
 
 
 def push_request(text: str) -> bool:
     """True when the whole message asks to put plan runs on her watch."""
+    text = text.replace("\u2019", "'")  # Slack on Apple devices sends a curly apostrophe
     if PUSH.match(text):
         return True
-    return len(text.split()) <= WATCH_PUSH_MAX_WORDS and bool(WATCH_PUSH.search(text))
+    if len(text) > WATCH_PUSH_MAX_CHARS:
+        return False
+    if text.rstrip().endswith("?") and not re.match(
+        r"^\s*(?:hey[\s,]+)?(?:can|could|would|will)\s+you\b", text, re.I
+    ):
+        return False
+    return bool(WATCH_PUSH.match(text))
 
 
 SAVE_ONLY = re.compile(
@@ -982,9 +996,15 @@ class SlackCoach:
             if SYNC.match(text):
                 self._sync(channel, convo, client)
                 return
-            # While an entry or a week waits, a reply like "yes and put them on my watch" is an
-            # answer to it (a yes saves and pushes), so only the exact "push my week" jumps in.
-            if PUSH.match(text) or (convo.pending is None and push_request(text)):
+            # While an entry or a week waits, or a debrief or the Sunday check-in reply is open,
+            # a message is an answer to that (a yes to a week saves and pushes it), so only the
+            # exact "push my week" jumps in.
+            if PUSH.match(text) or (
+                convo.pending is None
+                and convo.debrief is None
+                and push_request(text)
+                and self._open_weekly()[0] is None
+            ):
                 self._push(channel, client, self._tomorrow())
                 return
             asked_weather = weather_place(text)

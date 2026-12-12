@@ -632,12 +632,13 @@ def test_push_my_week_sends_the_coming_week_without_the_coach() -> None:
     "text",
     [
         "put run on my watch",
-        "put rind on watch",
         "Put tomorrow's run on my watch please",
         "can you put this week on my coros?",
         "send my runs to my watch",
-        "add the long run to my watch",
+        "send the long run to my watch",
         "load my workouts onto the watch",
+        "please put this week on my coros watch thanks",
+        "can you put tomorrow\u2019s run on my watch?",
         "push it to coros",
     ],
 )
@@ -658,6 +659,16 @@ def test_watch_words_answer_a_waiting_week_instead_of_pushing() -> None:
     assert push.days == []
 
 
+def test_watch_ask_during_the_sunday_reply_goes_to_the_coach() -> None:
+    shared, _, start, today = _proposal()
+    shared.conn.execute(
+        "INSERT INTO slack_state(key, value) VALUES (?, ?)", (slack_bot.WEEKLY_KEY, start)
+    )
+    client, push, coach = SlackFake(), FakePush(), FakeCoach(["Okay."])
+    _bot(coach, shared, today, push).handle(_dm("put next week on my watch"), client)
+    assert push.days == [] and len(coach.calls) == 1
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -667,6 +678,26 @@ def test_watch_words_answer_a_waiting_week_instead_of_pushing() -> None:
         "don't put saturday on my watch",
         "how do I put a run on my watch myself?",
         "should I push the pace on my long run?",
+        "I put the run on my watch",
+        "I already put it on my watch",
+        "I'll put it on my watch later",
+        "I'll add it to coros myself",
+        "add a mile to my watch run",
+        "add 2 miles to the long run on my watch",
+        "can you add strides to my watch workout?",
+        "can you put the run on my watch instead of thursday",
+        "did you put it on my watch?",
+        "did it send to my watch?",
+        "what did you put on my watch",
+        "should I put it on my watch?",
+        "can I send this to my watch?",
+        "wait, put it on my watch?",
+        "put runs on watch? not yet",
+        "don\u2019t put saturday on my watch",
+        "send feedback to coros",
+        "no need to put it on my watch",
+        "not yet, put it on my watch tomorrow",
+        "put,on," * 6000,
         "I ran 4 miles today and it felt easy, my foot was fine, and later can you "
         "put tomorrow's run on my watch",
     ],
