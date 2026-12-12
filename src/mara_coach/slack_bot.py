@@ -179,6 +179,10 @@ def exit_when_stuck(
     return on_error
 
 
+PUSH_AFTER_WEEK = (
+    "Your new week isn't written yet. Reply to the check-in and say yes to the week, and I'll "
+    "put it on your watch then."
+)
 PUSH_LATER = 'Not on your watch yet. Say "push my week" when you want it there.'
 PUSHING = "Putting your runs on your watch..."
 PUSH = re.compile(
@@ -194,7 +198,7 @@ PUSH = re.compile(
 # so they reach the coach. Only used when nothing waits for her answer (see `handle`).
 _PUSH_OBJECT = (
     r"(?:it|them|that|this|those|these|"
-    r"(?:my|the|this|next|tomorrow'?s|today'?s|saturday'?s|this\s+week'?s|next\s+week'?s)\s+"
+    r"(?:my|the|this|tomorrow'?s|today'?s|saturday'?s|this\s+week'?s)\s+"
     r"(?:week|runs?|workouts?|long\s+run|plan|sessions?)|"
     r"(?:my\s+|the\s+)?(?:runs?|workouts?|week|long\s+run))"
 )
@@ -996,25 +1000,29 @@ class SlackCoach:
             if SYNC.match(text):
                 self._sync(channel, convo, client)
                 return
+            if convo.debrief is None:
+                convo.debrief = self._open_debrief()
             # While an entry or a week waits, or a debrief or the Sunday check-in reply is open,
             # a message is an answer to that (a yes to a week saves and pushes it), so only the
-            # exact "push my week" jumps in.
-            if PUSH.match(text) or (
-                convo.pending is None
-                and convo.debrief is None
-                and push_request(text)
-                and self._open_weekly()[0] is None
-            ):
-                self._push(channel, client, self._tomorrow())
-                return
+            # exact "push my week" jumps in, and in the Sunday window even that waits for the
+            # new week: pushing the old one would leave workouts that can't be removed.
+            exact = bool(PUSH.match(text))
+            if exact or (convo.pending is None and convo.debrief is None and push_request(text)):
+                if self._open_weekly()[0] is not None and not isinstance(
+                    convo.pending, WeekProposal
+                ):
+                    if exact:
+                        client.chat_postMessage(channel=channel, text=PUSH_AFTER_WEEK)
+                        return
+                else:
+                    self._push(channel, client, self._tomorrow())
+                    return
             asked_weather = weather_place(text)
             if asked_weather is not None:
                 self._weather(channel, client, asked_weather)
                 return
             if GREEN.match(text) and self._log_green(channel, client, event.get("ts")):
                 return
-            if convo.debrief is None:
-                convo.debrief = self._open_debrief()
             if isinstance(convo.pending, WeekProposal) and SAVE_ONLY.match(text):
                 self._save_week(channel, convo, convo.pending, client, push=False)
                 return

@@ -669,6 +669,17 @@ def test_watch_ask_during_the_sunday_reply_goes_to_the_coach() -> None:
     assert push.days == [] and len(coach.calls) == 1
 
 
+def test_push_my_week_waits_for_the_new_week_in_the_sunday_window() -> None:
+    shared, _, start, today = _proposal()
+    shared.conn.execute(
+        "INSERT INTO slack_state(key, value) VALUES (?, ?)", (slack_bot.WEEKLY_KEY, start)
+    )
+    client, push, coach = SlackFake(), FakePush(), FakeCoach([])
+    _bot(coach, shared, today, push).handle(_dm("push my week"), client)
+    assert push.days == [] and coach.calls == []
+    assert client.posted[-1]["text"] == slack_bot.PUSH_AFTER_WEEK
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -698,6 +709,8 @@ def test_watch_ask_during_the_sunday_reply_goes_to_the_coach() -> None:
         "no need to put it on my watch",
         "not yet, put it on my watch tomorrow",
         "put,on," * 6000,
+        "put next week on my watch",
+        "send next week's runs to coros",
         "I ran 4 miles today and it felt easy, my foot was fine, and later can you "
         "put tomorrow's run on my watch",
     ],
