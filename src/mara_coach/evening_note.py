@@ -76,19 +76,19 @@ Reply with JSON only: {"lines": {"<day name>": "<line>", ...}} with one entry pe
 FALLBACK_LINES: dict[str, tuple[str, ...]] = {
     "easy": (
         "Easy miles tomorrow. They are the quiet work that holds the whole block together.",
-        "An easy one tomorrow. Enjoy the rhythm and let it be simple.",
+        "Easy day tomorrow. Enjoy the rhythm and let it be simple.",
         "Tomorrow is an easy day, and easy days are where the base gets built.",
-        "Relaxed miles tomorrow. Every one of them counts.",
+        "Relaxed miles tomorrow. Every mile of them counts.",
     ),
     "workout": (
-        "Workout tomorrow. You've done the groundwork for this one.",
+        "Workout tomorrow. You've done the groundwork for this.",
         "Quality day tomorrow. Go in curious and see what you've got.",
         "Tomorrow's workout is a chance to see how far you've come.",
         "A harder session tomorrow. You're ready for it.",
     ),
     "long": (
         "Long run tomorrow. This is the day the marathon gets built.",
-        "Big one tomorrow. You've been working toward exactly this.",
+        "Big day tomorrow. You've been working toward exactly this.",
         "Long run day tomorrow. Settle in and enjoy the time out there.",
         "Tomorrow's long run is another brick in the wall. You've got this.",
     ),
@@ -104,12 +104,13 @@ BANNED = re.compile(
     r"physio\w*|medical|sick\w*|ill|illness|hurt\w*|sore\w*|ache\w*|niggle\w*|swell\w*|"
     r"food|eat\w*|diet\w*|fuel\w*|carb\w*|drink\w*|hydrat\w*|water|gels?|gu|chews?|"
     r"sleep\w*|body|legs?|tired\w*|recover\w*|rest\w*|fast\w*|slow\w*|speed\w*|sub|sub-\S*|"
-    r"should\w*|must|make sure|remember to|don't forget|try to|need to|have to|take it easy|"
+    r"ice|icing|stretch\w*|push\w*|should\w*|must|make sure|remember to|don't forget|"
+    r"try to|need to|have to|take it easy|"
     rf"{_NUMBER_WORDS}|https?|www)\b",
     re.IGNORECASE,
 )
 PR = re.compile(r"\b(PRs?|PBs?|personal (?:best|record)s?)\b")
-WEB = re.compile(r"\w\.(com|org|net|io|co|ai|app)\b", re.IGNORECASE)
+WEB = re.compile(r"\b[a-z0-9-]+\.[a-z]{2,}\b", re.IGNORECASE)  # any domain-like word
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF☀-➿]|:[a-z0-9_+-]+:")
 UNSAFE_CHARS = set("<>@&`*_~\n")

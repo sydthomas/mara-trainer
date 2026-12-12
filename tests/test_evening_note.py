@@ -366,3 +366,17 @@ def test_malformed_response_and_usage_failure_fall_back(
     restarted, client2 = _bot(shared, WED_7PM, api2)
     assert restarted.maybe_evening_note(client2)
     assert api2.calls == []  # the week was already claimed: no second call
+
+
+def test_every_fallback_line_passes_the_line_checks() -> None:
+    for lines in evening_note.FALLBACK_LINES.values():
+        for line in lines:
+            assert evening_note.line_problems(line, set()) == [], line
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Ice it after and stretch well.", "Push hard through the last miles.", "See bit.ly/x"],
+)
+def test_more_instruction_and_link_lines_are_rejected(line: str) -> None:
+    assert evening_note.line_problems(line, set())

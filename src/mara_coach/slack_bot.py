@@ -972,7 +972,10 @@ class SlackCoach:
         self.conversations: dict[str, Conversation] = {}
         self._guard = threading.Lock()
 
-    def _conversation(self, channel: str) -> Conversation:
+    def _conversation(self, channel: str, touch: bool = True) -> Conversation:
+        """The DM's conversation, with the idle and debrief resets applied. `touch=False` (a
+        background check, not a message from her) leaves `last_seen` alone, so it can't keep a
+        waiting question alive past `IDLE_RESET`."""
         with self._guard:
             convo = self.conversations.get(channel)
             if convo is None:
@@ -988,7 +991,8 @@ class SlackCoach:
             convo.more = []  # a second entry only ever waits beside a body entry
         if convo.debrief and now > convo.debrief.expires:
             convo.debrief = None
-        convo.last_seen = now
+        if touch:
+            convo.last_seen = now
         return convo
 
     def handle(self, event: dict[str, Any], client: SlackClient) -> None:
@@ -1554,7 +1558,7 @@ class SlackCoach:
             return False
         session, tomorrow, timezone = due
         channel = client.conversations_open(users=self.allowed_user)["channel"]["id"]
-        convo = self._conversation(channel)
+        convo = self._conversation(channel, touch=False)
         with convo.lock:
             if convo.pending is not None or (convo.debrief or self._open_debrief()) is not None:
                 return False
