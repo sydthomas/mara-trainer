@@ -37,6 +37,7 @@ SECTIONS: dict[str, str] = {
     "health-referrals": "Warning signs and when to send the runner to a professional",
     "course": "Course-specific preparation (LA Marathon first)",
     "coaching-practice": "How a coach works with one runner: communication, autonomy, adapting",
+    "tips": "One-line tips for the evening pre-run note, each from an approved section",
 }
 HEADINGS = (
     "Bottom line for the coach",

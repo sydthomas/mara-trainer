@@ -71,6 +71,12 @@
   me" / "in here" mean the default location, and a tail that reads as a time or a generic spot
   ("in the morning", "at 6am tomorrow", "at the track") goes to the coach with no lookup.
   Conditions only, never advice; nothing is stored, and queued fallbacks never carry it.
+- Evening note (`evening_note`): at `PRE_RUN_HOUR` the evening before each plan easy, workout or
+  long run (not race eve), one message: tomorrow's session, its morning forecast (the same code
+  as the Sunday block, fetched at send time), a tip from the approved `tips` knowledge section
+  with its source, and one encouragement line (written once a week by a small model, checked in
+  code, fixed lines otherwise). Live only, once per run day, none after a red body entry in the
+  last `RED_DAYS` days.
 - Restart-proof replies: a reply in progress is recorded in `slack_state` (`INFLIGHT_KEY`) until
   it's answered. On start, `resume` finishes it and removes its stuck placeholder (at most
   `MAX_TRIES` attempts, so a reply that crashes the bot can't loop), or says it was lost if it's
@@ -103,8 +109,8 @@ from zoneinfo import ZoneInfo
 from mara_trainer import body, db, fueling, hr_pace, reports
 from mara_trainer.dates import date_in_timezone, parse_instant
 
-from . import coros, slack_schedule, tools, weather
-from .agent import Coach, CoachError
+from . import coros, evening_note, slack_schedule, tools, weather
+from .agent import Coach, CoachError, MessagesAPI
 from .slack_schedule import (
     BODY_HOUR,
     BODY_KIND,
@@ -961,6 +967,7 @@ class SlackCoach:
         self.now = now
         self.sync = sync
         self.push = push
+        self.notes_api: Callable[[], MessagesAPI] = evening_note.default_api  # tests swap a fake
         self.conversations: dict[str, Conversation] = {}
         self._guard = threading.Lock()
 
@@ -1535,6 +1542,48 @@ class SlackCoach:
         finally:
             conn.close()
 
+    def maybe_evening_note(self, client: SlackClient) -> bool:
+        """The evening before a plan run day (easy, workout or long), from `PRE_RUN_HOUR`: the
+        session, its morning forecast, a sourced tip and an encouragement line. Live only (no
+        queued fallback), once per run day, and not after a recent red body entry."""
+        conn = self.connect()
+        try:
+            timezone = db.athlete_timezone(conn)
+            local = self.now().astimezone(ZoneInfo(timezone))
+            if not evening_note.PRE_RUN_HOUR <= local.hour < evening_note.PRE_RUN_LAST_HOUR:
+                return False
+            today = local.date().isoformat()
+            tomorrow = (local.date() + timedelta(days=1)).isoformat()
+            week = reports.plan_week(db.load_accepted_plan(conn), tomorrow)
+            session = next(
+                (s for s in (week or {}).get("sessions", []) if s["date"] == tomorrow), None
+            )
+            if not session or session["kind"] not in evening_note.NOTE_KINDS:
+                return False
+            sent = conn.execute(
+                "SELECT 1 FROM notifications WHERE kind = ? AND date = ?",
+                (evening_note.NOTE_KIND, tomorrow),
+            ).fetchone()
+            if sent or evening_note.red_recently(conn, today):
+                return False  # once per run day; after a red entry the coach handles it
+            parts = [evening_note.session_line(session)]
+            try:
+                parts.append("\n".join(self._run_forecasts([session])))
+            except Exception as exc:  # the type only: a message could hold a URL
+                log.warning("evening note forecast skipped (%s)", type(exc).__name__)
+            tip = evening_note.pick_tip(conn, session["kind"], tomorrow)
+            if tip is not None:
+                parts.append(evening_note.tip_line(conn, tip))
+            parts.append(evening_note.encouragement(conn, self.notes_api, session, timezone))
+            channel = client.conversations_open(users=self.allowed_user)["channel"]["id"]
+            client.chat_postMessage(channel=channel, text="\n\n".join(p for p in parts if p))
+            reports.mark_notified(conn, evening_note.NOTE_KIND, tomorrow)  # after the post
+            if tip is not None:
+                evening_note.remember_tip(conn, tip, tomorrow)
+            return True
+        finally:
+            conn.close()
+
     def maybe_weekly(self, client: SlackClient) -> bool:
         """Send the Sunday check-in if it's due. True if one was sent (or a failure note)."""
         conn = self.connect()
@@ -1615,8 +1664,14 @@ class SlackCoach:
 
     def _conditions_block(self, week: dict[str, Any] | None) -> str:
         runs = [s for s in (week or {}).get("sessions", []) if s["kind"] in WEATHER_KINDS]
+        lines = self._run_forecasts(runs)
+        return "\n\n" + "\n".join([WEATHER_HEADER, *lines]) if lines else ""
+
+    def _run_forecasts(self, runs: list[dict[str, Any]]) -> list[str]:
+        """One morning-conditions line per run (plan_week sessions, in date order) plus the
+        attribution line, or [] if the first lookup already fails. May raise: callers guard."""
         if not runs:
-            return ""
+            return []
         conn = self.connect()
         try:
             timezone = db.athlete_timezone(conn)
@@ -1645,9 +1700,7 @@ class SlackCoach:
                 f"({hour_label(DEFAULT_MORNING_HOUR)}): "
                 f"{weather.conditions_text(result['hours'][0])}"
             )
-        if not lines:
-            return ""
-        return "\n\n" + "\n".join([WEATHER_HEADER, *lines, attribution_line(results)])
+        return [*lines, attribution_line(results)] if lines else []
 
     def _weather(
         self,
@@ -2084,7 +2137,13 @@ def run(env: dict[str, str]) -> None:  # pragma: no cover - needs real Slack tok
                 bot.resume(client)  # a reply the last restart cut off
             except Exception:
                 log.exception("resume failed")
-            checks = (bot.maybe_schedule, bot.maybe_body_ping, bot.maybe_ping, bot.maybe_weekly)
+            checks = (
+                bot.maybe_schedule,
+                bot.maybe_body_ping,
+                bot.maybe_ping,
+                bot.maybe_weekly,
+                bot.maybe_evening_note,
+            )
             last_tick, last_catch_up = 0.0, 0.0
             while True:
                 tick = time.time()  # wall clock: jumps forward when the laptop slept
